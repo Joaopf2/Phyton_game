@@ -1,98 +1,134 @@
+"""Ponto de entrada Pygame Zero (compatível com `./run_safe.sh` / `pgzrun intro.py`)."""
+
+from __future__ import annotations
+
 import pgzrun
-import csv
-import os
 
-# Configurações
-WIDTH = 640
-HEIGHT = 480
-TILE_SIZE = 16
+from game.assets import AssetManager
+from game.player import InputState
+from game.session import GameSession
+from game.settings import HEIGHT, STATE_MENU, STATE_PLAYING, TITLE, WIDTH
+from game.sound import SoundManager
+from game.ui import UIRenderer
+
+# Configurações obrigatórias do Pygame Zero
+TITLE = TITLE
+WIDTH = WIDTH
+HEIGHT = HEIGHT
+
+# Instâncias globais do jogo
+assets = AssetManager()
+sound_manager = SoundManager(pgz_sounds=globals().get("sounds"))
+session = GameSession(sound=sound_manager, start_state=STATE_MENU)
+ui = UIRenderer()
+
+# Flags de borda (edge-trigger) capturadas entre frames por on_key_down / on_key_up
+_jump_pressed_edge = False
+_jump_released_edge = False
+_interact_pressed_edge = False
 
 
-hero = Actor('hero/hero', (WIDTH // 3, HEIGHT // 2))
+def _is_jump_key(key) -> bool:
+    return key in (keys.SPACE, keys.Z, keys.K, keys.UP, keys.W)
 
 
+def _is_pure_jump_key(key) -> bool:
+    return key in (keys.SPACE, keys.Z, keys.K)
 
 
+def _is_up_key(key) -> bool:
+    return key in (keys.UP, keys.W)
 
 
+def _read_input_state() -> InputState:
+    global _jump_pressed_edge, _jump_released_edge, _interact_pressed_edge
+
+    inp = InputState(
+        left=bool(keyboard.left or keyboard.a),
+        right=bool(keyboard.right or keyboard.d),
+        up=bool(keyboard.up or keyboard.w),
+        down=bool(keyboard.down or keyboard.s),
+        jump_held=bool(keyboard.space or keyboard.z or keyboard.k or keyboard.up or keyboard.w),
+        jump_pressed=_jump_pressed_edge,
+        jump_released=_jump_released_edge,
+        interact_pressed=_interact_pressed_edge,
+    )
+    _jump_pressed_edge = False
+    _jump_released_edge = False
+    _interact_pressed_edge = False
+    return inp
 
 
+def _is_enter_key(key) -> bool:
+    kp_enter = getattr(keys, "KP_ENTER", None)
+    return key == keys.RETURN or (kp_enter is not None and key == kp_enter)
 
 
-# Carrega o cenário do arquivo CSV
-def load_scenario(filename):
-    scenario = []
-    with open(filename, 'r') as file:
-        reader = csv.reader(file)
-        for row in reader:
-            int_row = [int(cell) if cell != '' else -1 for cell in row]
-            scenario.append(int_row)
-    return scenario
+def on_key_down(key) -> None:
+    global _jump_pressed_edge, _interact_pressed_edge
 
-map_data = load_scenario('telaprincipal.csv')
+    # Atalhos globais (sempre ativos)
+    if key == keys.F1:
+        session.handle_action_key("debug")
+        return
+    if key == keys.M:
+        session.handle_action_key("mute")
+        return
 
-# Carrega automaticamente todas as imagens da pasta images/tiles/
-def load_tile_images():
-    tile_images = {}
-    tiles_folder = 'images/tiles'
-    
-    # Verifica se a pasta existe
-    if not os.path.exists(tiles_folder):
-        print(f"AVISO: Pasta '{tiles_folder}' não encontrada!")
-        return tile_images
-    
-    # Verifica quais imagens existem na pasta images/tiles/
-    for file in os.listdir(tiles_folder):
-        if file.startswith('tile_') and file.endswith('.png'):
-            # Extrai o ID do nome do arquivo
-            try:
-                tile_id = int(file[5:9])  # Pega os 4 dígitos após "tile_"
-                image_name = os.path.join('tiles', file[:-4])  # Caminho relativo: 'tiles/tile_XXXX'
-                tile_images[tile_id] = image_name
-                print(f"Carregado: {file} -> ID {tile_id}")
-            except ValueError:
-                print(f"Arquivo com nome inválido: {file}")
-    
-    print(f"Total de tiles carregados: {len(tile_images)}")
-    return tile_images
+    # Navegação de telas quando não estiver jogando
+    if session.state != STATE_PLAYING:
+        if _is_enter_key(key) or key == keys.SPACE:
+            session.handle_action_key("confirm")
+        elif key == keys.R:
+            session.handle_action_key("restart")
+        elif key == keys.P:
+            session.handle_action_key("pause")
+        elif key == keys.ESCAPE:
+            session.handle_action_key("back")
+        elif key == keys.Q:
+            session.handle_action_key("menu")
+        return
 
-tile_images = load_tile_images()
+    # Estado PLAYING
+    if key in (keys.ESCAPE, keys.P):
+        session.handle_action_key("pause")
+        return
+    if key == keys.R:
+        session.handle_action_key("restart")
+        return
 
-def draw():
-    screen.clear()
-    screen.fill((0, 0, 0))
-    hero.draw()
+    if key == keys.E or _is_enter_key(key):
+        _interact_pressed_edge = True
 
-    for y, row in enumerate(map_data):
-        for x, tile_id in enumerate(row):
-            if tile_id != -1:
-                image_name = tile_images.get(tile_id)
-                if image_name:
-                    try:
-                        screen.blit(image_name, (x * TILE_SIZE, y * TILE_SIZE))
-                    except:
-                        # Placeholder se houver erro no carregamento
-                        rect = Rect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE)
-                        screen.draw.filled_rect(rect, (100, 100, 100))
-                        screen.draw.text("ERR", (x * TILE_SIZE + 5, y * TILE_SIZE + 5), color=(255, 0, 0))
-                else:
-                    # Tile sem imagem - desenha placeholder
-                    rect = Rect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE)
-                    screen.draw.filled_rect(rect, (50, 50, 50))
-                    screen.draw.text(str(tile_id), (x * TILE_SIZE + 5, y * TILE_SIZE + 5), color=(255, 255, 0))
+    if _is_pure_jump_key(key):
+        _jump_pressed_edge = True
+    elif _is_up_key(key):
+        # Evita pular acidentalmente ao apertar Cima/W para agarrar ou subir uma escada
+        on_ladder = session.player.climbing or bool(session.level.get_ladder_collisions(session.player.hitbox))
+        if not on_ladder:
+            _jump_pressed_edge = True
 
-def update():
-    pass
 
-def on_mouse_down(pos):
-    x, y = pos
-    tile_x = x // TILE_SIZE
-    tile_y = y // TILE_SIZE
-    
-    if 0 <= tile_y < len(map_data) and 0 <= tile_x < len(map_data[tile_y]):
-        tile_id = map_data[tile_y][tile_x]
-        has_image = tile_id in tile_images
-        image_name = tile_images.get(tile_id, "Nenhuma")
-        print(f"Tile ({tile_x}, {tile_y}): ID = {tile_id}, Imagem = {image_name}")
+def on_key_up(key) -> None:
+    global _jump_released_edge
+    if session.state == STATE_PLAYING and _is_jump_key(key):
+        # Só corta o pulo se nenhuma outra tecla de pulo continuar pressionada
+        still_held = bool(keyboard.space or keyboard.z or keyboard.k or keyboard.up or keyboard.w)
+        if not still_held:
+            _jump_released_edge = True
+
+
+def update(dt: float) -> None:
+    # Vincula o loader `sounds` do Pygame Zero assim que estiver disponível no módulo
+    if sound_manager._pgz_sounds is None and "sounds" in globals():
+        sound_manager._pgz_sounds = globals()["sounds"]
+
+    inp = _read_input_state()
+    session.update(dt, inp)
+
+
+def draw() -> None:
+    ui.draw(screen.surface, session, assets)
+
 
 pgzrun.go()
